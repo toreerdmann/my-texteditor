@@ -58,13 +58,13 @@ class Cursor:
                     self.j = max(self.j, 1)
                 case "l":
                     self.j += 1
-                    self.j = min(self.j, self.columns)
+                    self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
                 case "k":
                     self.i -= 1
                     self.i = max(self.i, 1)
                 case "j":
                     self.i += 1
-                    self.i = min(self.i, self.lines)
+                    self.i = min(self.i, len(buf.lines))
         else:
             match k:
                 case "esc":
@@ -93,20 +93,20 @@ def main() -> None:
 
         buf = Buffer()
         cur = Cursor()
-        cur.i = 2
-        cur.j = 2
+        cur.i = 1
+        cur.j = 1
         cur.lines = termsize.lines
         cur.columns = termsize.columns
 
         with open(args.file, "r") as f:
-            buf.lines = f.read().splitlines()
+            buf.lines = f.read().splitlines() or [""]
 
             buf.draw()
             cur.draw()
             sys.stdout.flush()
             with keys.raw_mode():
                 while (key := keys.read_key()) is not None:
-                    if key in ("q", "ctrl+c"):
+                    if key == "q" and cur.mode == "normal":
                         break
                     logging.debug(f"k: {key}")
                     cur.handle_key(key, buf)
