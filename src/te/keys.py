@@ -152,6 +152,12 @@ def _parse_escape_sequence() -> str:
             return f"{prefix}{_CSI_TILDES[p1]}"
         if final in _CSI_LETTERS and p2:
             return f"{prefix}{_CSI_LETTERS[final]}"
+        if final == "u" and p1:
+            csi_u_special = {9: "tab", 13: "enter", 27: "esc", 127: "backspace"}
+            if p1 in csi_u_special:
+                return f"{prefix}{csi_u_special[p1]}"
+            if 0x20 <= p1 <= 0x10FFFF:
+                return f"{prefix}{chr(p1)}"
 
         return f"esc[{text}"
 

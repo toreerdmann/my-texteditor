@@ -9,6 +9,15 @@ from te import keys
 logging.basicConfig(filename="debug.log", level=logging.DEBUG)
 
 
+class StatusLine:
+    n_lines: int
+
+    def draw(self, cur):
+        sys.stdout.write(f"\x1b[{self.n_lines};1H")
+        sys.stdout.write(f"Mode: {cur.mode}")
+        sys.stdout.write("\x1b[K")
+
+
 class Buffer:
     lines: list[str]
 
@@ -34,22 +43,156 @@ class Buffer:
             self.lines[i - 1] = newline
 
 
+def _char_class(ch: str) -> int:
+    if ch.isspace():
+        return 0
+    if ch.isalnum() or ch == "_":
+        return 1
+    return 2
+
+
 class Cursor:
     i: int
     j: int
     lines: int
     columns: int
     mode: Literal["normal", "insert"] = "normal"
+    pending: str = ""
 
     def draw(self):
         sys.stdout.write(f"\x1b[{self.i};{self.j}H")
 
+    def _clamp_col(self, buf: Buffer):
+        self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+
+    def _move_word_forward(self, buf: Buffer):
+        r, c = self.i - 1, self.j - 1
+        line = buf.lines[r]
+        if c < len(line):
+            cls = _char_class(line[c])
+            if cls != 0:
+                while c < len(line) and _char_class(line[c]) == cls:
+                    c += 1
+        while r < len(buf.lines):
+            line = buf.lines[r]
+            while c < len(line) and _char_class(line[c]) == 0:
+                c += 1
+            if c < len(line):
+                self.i, self.j = r + 1, c + 1
+                return
+            if r + 1 >= len(buf.lines):
+                self.i, self.j = r + 1, max(1, len(line))
+                return
+            r += 1
+            c = 0
+            if len(buf.lines[r]) == 0:
+                self.i, self.j = r + 1, 1
+                return
+
+    def _move_word_backward(self, buf: Buffer):
+        r, c = self.i - 1, self.j - 1
+        while True:
+            if c > 0:
+                c -= 1
+            elif r > 0:
+                r -= 1
+                if len(buf.lines[r]) == 0:
+                    self.i, self.j = r + 1, 1
+                    return
+                c = len(buf.lines[r]) - 1
+            else:
+                self.i, self.j = 1, 1
+                return
+            if _char_class(buf.lines[r][c]) != 0:
+                break
+        cls = _char_class(buf.lines[r][c])
+        while c > 0 and _char_class(buf.lines[r][c - 1]) == cls:
+            c -= 1
+        self.i, self.j = r + 1, c + 1
+
+    def _move_word_end(self, buf: Buffer):
+        r, c = self.i - 1, self.j - 1
+        while True:
+            if c + 1 < len(buf.lines[r]):
+                c += 1
+            elif r + 1 < len(buf.lines):
+                r += 1
+                c = 0
+                if len(buf.lines[r]) == 0:
+                    continue
+            else:
+                self.i, self.j = r + 1, max(1, len(buf.lines[r]))
+                return
+            if _char_class(buf.lines[r][c]) != 0:
+                break
+        cls = _char_class(buf.lines[r][c])
+        while c + 1 < len(buf.lines[r]) and _char_class(buf.lines[r][c + 1]) == cls:
+            c += 1
+        self.i, self.j = r + 1, c + 1
+
     def handle_key(self, k: str, buf: Buffer):
         if self.mode == "normal":
+            if self.pending:
+                combo = self.pending + k
+                self.pending = ""
+                match combo:
+                    case "cc":
+                        buf.lines[self.i - 1] = ""
+                        self.j = 1
+                        self.mode = "insert"
+                        sys.stdout.write("\x1b[6 q")
+                    case "dd":
+                        if len(buf.lines) == 1:
+                            buf.lines[0] = ""
+                        else:
+                            buf.lines.pop(self.i - 1)
+                            self.i = min(self.i, len(buf.lines))
+                        self._clamp_col(buf)
+                    case "gg":
+                        self.i = 1
+                        self._clamp_col(buf)
+                return
+
             match k:
+                case "c" | "d" | "g":
+                    self.pending = k
+                case "G":
+                    self.i = len(buf.lines)
+                    self._clamp_col(buf)
+                case "x":
+                    line = buf.lines[self.i - 1]
+                    if line:
+                        buf.lines[self.i - 1] = line[: self.j - 1] + line[self.j :]
+                        self._clamp_col(buf)
+                case "w":
+                    self._move_word_forward(buf)
+                case "b":
+                    self._move_word_backward(buf)
+                case "e":
+                    self._move_word_end(buf)
                 case "i":
                     self.mode = "insert"
                     sys.stdout.write("\x1b[6 q")
+                case "a":
+                    self.mode = "insert"
+                    sys.stdout.write("\x1b[6 q")
+                    if len(buf.lines[self.i - 1]) > 0:
+                        self.j = min(self.j + 1, len(buf.lines[self.i - 1]) + 1)
+                case "o":
+                    buf.lines.insert(self.i, "")
+                    self.i += 1
+                    self.j = 1
+                    self.mode = "insert"
+                    sys.stdout.write("\x1b[6 q")
+                case "O":
+                    buf.lines.insert(self.i - 1, "")
+                    self.j = 1
+                    self.mode = "insert"
+                    sys.stdout.write("\x1b[6 q")
+                case "0":
+                    self.j = 1
+                case "$":
+                    self.j = max(1, len(buf.lines[self.i - 1]))
                 case "esc":
                     self.mode = "normal"
                     sys.stdout.write("\x1b[2 q")
@@ -58,26 +201,32 @@ class Cursor:
                     self.j = max(self.j, 1)
                 case "l":
                     self.j += 1
-                    self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+                    self._clamp_col(buf)
                 case "k":
                     self.i -= 1
                     self.i = max(self.i, 1)
+                    self._clamp_col(buf)
                 case "j":
                     self.i += 1
                     self.i = min(self.i, len(buf.lines))
+                    self._clamp_col(buf)
         else:
             match k:
-                case "esc":
+                case "esc" | "ctrl+[" | "ctrl+c":
                     self.mode = "normal"
+                    self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
                     sys.stdout.write("\x1b[2 q")
                     return
-                case _:
+                case k if len(k) == 1 and k.isprintable():
                     buf.insert(self.i, self.j, k)
-                    if k == "enter":
-                        self.i += 1
-                        self.j = 1
-                    else:
-                        self.j += 1
+                    self.j += 1
+                case "enter":
+                    buf.insert(self.i, self.j, k)
+                    self.i += 1
+                    self.j = 1
+                case _:
+                    logging.debug(f"unhandled key: {k}")
+                    pass
 
 
 def main() -> None:
@@ -93,6 +242,8 @@ def main() -> None:
 
         buf = Buffer()
         cur = Cursor()
+        stat = StatusLine()
+        stat.n_lines = termsize.lines
         cur.i = 1
         cur.j = 1
         cur.lines = termsize.lines
@@ -102,6 +253,7 @@ def main() -> None:
             buf.lines = f.read().splitlines() or [""]
 
             buf.draw()
+            stat.draw(cur)
             cur.draw()
             sys.stdout.flush()
             with keys.raw_mode():
@@ -113,6 +265,7 @@ def main() -> None:
                     logging.debug("k handled")
 
                     buf.draw()
+                    stat.draw(cur)
                     cur.draw()
                     sys.stdout.flush()
 
