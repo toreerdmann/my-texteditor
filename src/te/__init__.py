@@ -9,6 +9,7 @@ import sys
 from typing import Literal
 
 from te import keys
+from te.highlight import Highlighter
 
 
 class StatusLine:
@@ -28,9 +29,16 @@ class StatusLine:
 class Buffer:
     filename: str
     lines: list[str]
+    highlighter: Highlighter
+
+    def __init__(self) -> None:
+        self.filename = ""
+        self.lines = [""]
+        self.highlighter = Highlighter()
 
     def load(self, path: str) -> None:
         self.filename = path
+        self.highlighter.set_language_for_file(path)
         try:
             with open(path, "r") as f:
                 logging.debug(f"opened file: {path}")
@@ -42,18 +50,23 @@ class Buffer:
         target = path or self.filename
         with open(target, "w") as f:
             f.write("\n".join(self.lines) + "\n")
-        self.filename = target
+        if target != self.filename:
+            self.filename = target
+            self.highlighter.set_language_for_file(target)
         return target
 
     def draw(
         self, top: int = 1, max_rows: int | None = None, max_cols: int | None = None
     ):
-        visible = self.lines[
-            top - 1 : (top - 1 + max_rows) if max_rows is not None else None
-        ]
+        start_row = top - 1
+        end_row = (start_row + max_rows) if max_rows is not None else len(self.lines)
+        self.highlighter.parse(self.lines)
+        visible = self.highlighter.highlight_viewport(
+            self.lines, start_row, end_row, max_cols=max_cols
+        )
         for row, line in enumerate(visible, start=1):
             sys.stdout.write(f"\x1b[{row};1H")
-            sys.stdout.write(line[:max_cols] if max_cols is not None else line)
+            sys.stdout.write(line)
             sys.stdout.write("\x1b[K")
         if max_rows is not None:
             for row in range(len(visible) + 1, max_rows + 1):

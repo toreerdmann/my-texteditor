@@ -7,7 +7,10 @@ authors = [
     { name = "Tore Erdmann", email = "tore.erdmann@gmail.com" }
 ]
 requires-python = ">=3.9"
-dependencies = []
+dependencies = [
+    "tree-sitter>=0.23.2",
+    "tree-sitter-python>=0.23.6",
+]
 
 [project.scripts]
 te = "te:main"
