@@ -224,6 +224,16 @@ class Cursor:
                     buf.insert(self.i, self.j, k)
                     self.i += 1
                     self.j = 1
+                case "backspace":
+                    if self.j > 1:
+                        line = buf.lines[self.i - 1]
+                        buf.lines[self.i - 1] = line[: self.j - 2] + line[self.j - 1 :]
+                        self.j -= 1
+                    elif self.i > 1:
+                        prev_len = len(buf.lines[self.i - 2])
+                        buf.lines[self.i - 2] += buf.lines.pop(self.i - 1)
+                        self.i -= 1
+                        self.j = prev_len + 1
                 case _:
                     logging.debug(f"unhandled key: {k}")
                     pass
@@ -250,6 +260,7 @@ def main() -> None:
         cur.columns = termsize.columns
 
         with open(args.file, "r") as f:
+            logging.debug("opened file: {f.filename}")
             buf.lines = f.read().splitlines() or [""]
 
             buf.draw()
