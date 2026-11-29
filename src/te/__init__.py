@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import argparse
 import logging
 import os
@@ -135,108 +137,104 @@ class Cursor:
             if self.pending:
                 combo = self.pending + k
                 self.pending = ""
-                match combo:
-                    case "cc":
-                        buf.lines[self.i - 1] = ""
-                        self.j = 1
-                        self.mode = "insert"
-                        sys.stdout.write("\x1b[6 q")
-                    case "dd":
-                        if len(buf.lines) == 1:
-                            buf.lines[0] = ""
-                        else:
-                            buf.lines.pop(self.i - 1)
-                            self.i = min(self.i, len(buf.lines))
-                        self._clamp_col(buf)
-                    case "gg":
-                        self.i = 1
-                        self._clamp_col(buf)
+                if combo == "cc":
+                    buf.lines[self.i - 1] = ""
+                    self.j = 1
+                    self.mode = "insert"
+                    sys.stdout.write("\x1b[6 q")
+                elif combo == "dd":
+                    if len(buf.lines) == 1:
+                        buf.lines[0] = ""
+                    else:
+                        buf.lines.pop(self.i - 1)
+                        self.i = min(self.i, len(buf.lines))
+                    self._clamp_col(buf)
+                elif combo == "gg":
+                    self.i = 1
+                    self._clamp_col(buf)
                 return
 
-            match k:
-                case "c" | "d" | "g":
-                    self.pending = k
-                case "G":
-                    self.i = len(buf.lines)
+            if k in ("c", "d", "g"):
+                self.pending = k
+            elif k == "G":
+                self.i = len(buf.lines)
+                self._clamp_col(buf)
+            elif k == "x":
+                line = buf.lines[self.i - 1]
+                if line:
+                    buf.lines[self.i - 1] = line[: self.j - 1] + line[self.j :]
                     self._clamp_col(buf)
-                case "x":
-                    line = buf.lines[self.i - 1]
-                    if line:
-                        buf.lines[self.i - 1] = line[: self.j - 1] + line[self.j :]
-                        self._clamp_col(buf)
-                case "w":
-                    self._move_word_forward(buf)
-                case "b":
-                    self._move_word_backward(buf)
-                case "e":
-                    self._move_word_end(buf)
-                case "i":
-                    self.mode = "insert"
-                    sys.stdout.write("\x1b[6 q")
-                case "a":
-                    self.mode = "insert"
-                    sys.stdout.write("\x1b[6 q")
-                    if len(buf.lines[self.i - 1]) > 0:
-                        self.j = min(self.j + 1, len(buf.lines[self.i - 1]) + 1)
-                case "o":
-                    buf.lines.insert(self.i, "")
-                    self.i += 1
-                    self.j = 1
-                    self.mode = "insert"
-                    sys.stdout.write("\x1b[6 q")
-                case "O":
-                    buf.lines.insert(self.i - 1, "")
-                    self.j = 1
-                    self.mode = "insert"
-                    sys.stdout.write("\x1b[6 q")
-                case "0":
-                    self.j = 1
-                case "$":
-                    self.j = max(1, len(buf.lines[self.i - 1]))
-                case "esc":
-                    self.mode = "normal"
-                    sys.stdout.write("\x1b[2 q")
-                case "h":
-                    self.j -= 1
-                    self.j = max(self.j, 1)
-                case "l":
-                    self.j += 1
-                    self._clamp_col(buf)
-                case "k":
-                    self.i -= 1
-                    self.i = max(self.i, 1)
-                    self._clamp_col(buf)
-                case "j":
-                    self.i += 1
-                    self.i = min(self.i, len(buf.lines))
-                    self._clamp_col(buf)
+            elif k == "w":
+                self._move_word_forward(buf)
+            elif k == "b":
+                self._move_word_backward(buf)
+            elif k == "e":
+                self._move_word_end(buf)
+            elif k == "i":
+                self.mode = "insert"
+                sys.stdout.write("\x1b[6 q")
+            elif k == "a":
+                self.mode = "insert"
+                sys.stdout.write("\x1b[6 q")
+                if len(buf.lines[self.i - 1]) > 0:
+                    self.j = min(self.j + 1, len(buf.lines[self.i - 1]) + 1)
+            elif k == "o":
+                buf.lines.insert(self.i, "")
+                self.i += 1
+                self.j = 1
+                self.mode = "insert"
+                sys.stdout.write("\x1b[6 q")
+            elif k == "O":
+                buf.lines.insert(self.i - 1, "")
+                self.j = 1
+                self.mode = "insert"
+                sys.stdout.write("\x1b[6 q")
+            elif k == "0":
+                self.j = 1
+            elif k == "$":
+                self.j = max(1, len(buf.lines[self.i - 1]))
+            elif k == "esc":
+                self.mode = "normal"
+                sys.stdout.write("\x1b[2 q")
+            elif k == "h":
+                self.j -= 1
+                self.j = max(self.j, 1)
+            elif k == "l":
+                self.j += 1
+                self._clamp_col(buf)
+            elif k == "k":
+                self.i -= 1
+                self.i = max(self.i, 1)
+                self._clamp_col(buf)
+            elif k == "j":
+                self.i += 1
+                self.i = min(self.i, len(buf.lines))
+                self._clamp_col(buf)
         else:
-            match k:
-                case "esc" | "ctrl+[" | "ctrl+c":
-                    self.mode = "normal"
-                    self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
-                    sys.stdout.write("\x1b[2 q")
-                    return
-                case k if len(k) == 1 and k.isprintable():
-                    buf.insert(self.i, self.j, k)
-                    self.j += 1
-                case "enter":
-                    buf.insert(self.i, self.j, k)
-                    self.i += 1
-                    self.j = 1
-                case "backspace":
-                    if self.j > 1:
-                        line = buf.lines[self.i - 1]
-                        buf.lines[self.i - 1] = line[: self.j - 2] + line[self.j - 1 :]
-                        self.j -= 1
-                    elif self.i > 1:
-                        prev_len = len(buf.lines[self.i - 2])
-                        buf.lines[self.i - 2] += buf.lines.pop(self.i - 1)
-                        self.i -= 1
-                        self.j = prev_len + 1
-                case _:
-                    logging.debug(f"unhandled key: {k}")
-                    pass
+            if k in ("esc", "ctrl+[", "ctrl+c"):
+                self.mode = "normal"
+                self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+                sys.stdout.write("\x1b[2 q")
+                return
+            elif len(k) == 1 and k.isprintable():
+                buf.insert(self.i, self.j, k)
+                self.j += 1
+            elif k == "enter":
+                buf.insert(self.i, self.j, k)
+                self.i += 1
+                self.j = 1
+            elif k == "backspace":
+                if self.j > 1:
+                    line = buf.lines[self.i - 1]
+                    buf.lines[self.i - 1] = line[: self.j - 2] + line[self.j - 1 :]
+                    self.j -= 1
+                elif self.i > 1:
+                    prev_len = len(buf.lines[self.i - 2])
+                    buf.lines[self.i - 2] += buf.lines.pop(self.i - 1)
+                    self.i -= 1
+                    self.j = prev_len + 1
+            else:
+                logging.debug(f"unhandled key: {k}")
 
 
 def main() -> None:
