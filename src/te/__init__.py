@@ -14,12 +14,25 @@ class StatusLine:
 
     def draw(self, cur):
         sys.stdout.write(f"\x1b[{self.n_lines};1H")
-        sys.stdout.write(f"Mode: {cur.mode}")
+        if cur.mode == "command":
+            sys.stdout.write(f":{cur.command}")
+        elif cur.message:
+            sys.stdout.write(cur.message)
+        else:
+            sys.stdout.write(f"Mode: {cur.mode}")
         sys.stdout.write("\x1b[K")
 
 
 class Buffer:
+    filename: str
     lines: list[str]
+
+    def save(self, path: str | None = None) -> str:
+        target = path or self.filename
+        with open(target, "w") as f:
+            f.write("\n".join(self.lines) + "\n")
+        self.filename = target
+        return target
 
     def draw(self):
         for i, line in enumerate(self.lines, start=1):
@@ -56,11 +69,17 @@ class Cursor:
     j: int
     lines: int
     columns: int
-    mode: Literal["normal", "insert"] = "normal"
+    mode: Literal["normal", "insert", "command"] = "normal"
     pending: str = ""
+    command: str = ""
+    message: str = ""
+    should_quit: bool = False
 
     def draw(self):
-        sys.stdout.write(f"\x1b[{self.i};{self.j}H")
+        if self.mode == "command":
+            sys.stdout.write(f"\x1b[{self.lines};{len(self.command) + 2}H")
+        else:
+            sys.stdout.write(f"\x1b[{self.i};{self.j}H")
 
     def _clamp_col(self, buf: Buffer):
         self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
@@ -130,7 +149,42 @@ class Cursor:
             c += 1
         self.i, self.j = r + 1, c + 1
 
+    def _run_command(self, buf: Buffer):
+        parts = self.command.strip().split(maxsplit=1)
+        cmd = parts[0] if parts else ""
+        arg = parts[1] if len(parts) > 1 else None
+
+        if cmd == "w":
+            target = buf.save(arg)
+            self.message = f'"{target}" {len(buf.lines)}L written'
+        elif cmd == "q":
+            self.should_quit = True
+        elif cmd in ("wq", "x"):
+            target = buf.save(arg)
+            self.message = f'"{target}" {len(buf.lines)}L written'
+            self.should_quit = True
+        elif cmd:
+            self.message = f"Unknown command: :{cmd}"
+
     def handle_key(self, k: str, buf: Buffer):
+        self.message = ""
+        if self.mode == "command":
+            if k in ("esc", "ctrl+[", "ctrl+c"):
+                self.mode = "normal"
+                self.command = ""
+            elif k == "enter":
+                self._run_command(buf)
+                self.mode = "normal"
+                self.command = ""
+            elif k == "backspace":
+                if self.command:
+                    self.command = self.command[:-1]
+                else:
+                    self.mode = "normal"
+            elif len(k) == 1 and k.isprintable():
+                self.command += k
+            return
+
         if self.mode == "normal":
             if self.pending:
                 combo = self.pending + k
@@ -152,7 +206,10 @@ class Cursor:
                     self._clamp_col(buf)
                 return
 
-            if k in ("c", "d", "g"):
+            if k == ":":
+                self.mode = "command"
+                self.command = ""
+            elif k in ("c", "d", "g"):
                 self.pending = k
             elif k == "G":
                 self.i = len(buf.lines)
@@ -253,6 +310,7 @@ def main() -> None:
         termsize = os.get_terminal_size()
 
         buf = Buffer()
+        buf.filename = args.file
         cur = Cursor()
         stat = StatusLine()
         stat.n_lines = termsize.lines
@@ -261,32 +319,37 @@ def main() -> None:
         cur.lines = termsize.lines
         cur.columns = termsize.columns
 
-        with open(args.file, "r") as f:
-            logging.debug("opened file: {f.filename}")
-            buf.lines = f.read().splitlines() or [""]
+        try:
+            with open(args.file, "r") as f:
+                logging.debug(f"opened file: {args.file}")
+                buf.lines = f.read().splitlines() or [""]
+        except FileNotFoundError:
+            buf.lines = [""]
 
-            buf.draw()
-            stat.draw(cur)
-            cur.draw()
-            sys.stdout.flush()
-            with keys.raw_mode():
-                while (key := keys.read_key()) is not None:
-                    if key == "q" and cur.mode == "normal":
-                        break
-                    logging.debug(f"k: {key}")
-                    cur.handle_key(key, buf)
-                    logging.debug("k handled")
+        buf.draw()
+        stat.draw(cur)
+        cur.draw()
+        sys.stdout.flush()
+        with keys.raw_mode():
+            while (key := keys.read_key()) is not None:
+                if key == "q" and cur.mode == "normal":
+                    break
+                logging.debug(f"k: {key}")
+                cur.handle_key(key, buf)
+                logging.debug("k handled")
+                if cur.should_quit:
+                    break
 
-                    buf.draw()
-                    stat.draw(cur)
-                    cur.draw()
-                    sys.stdout.flush()
+                buf.draw()
+                stat.draw(cur)
+                cur.draw()
+                sys.stdout.flush()
 
-                    # log
-                    logging.debug(f"i: {cur.i}, j: {cur.j}")
-                    for l in buf.lines:
-                        logging.debug(l)
+                # log
+                logging.debug(f"i: {cur.i}, j: {cur.j}")
+                for l in buf.lines:
+                    logging.debug(l)
 
     finally:
-        sys.stdout.write("\x1b[?1049l")
+        sys.stdout.write("\x1b[0 q\x1b[?1049l")
         sys.stdout.flush()
