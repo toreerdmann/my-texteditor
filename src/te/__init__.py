@@ -87,6 +87,7 @@ def _char_class(ch: str) -> int:
 class Cursor:
     i: int
     j: int
+    desired_j: int = 1
     top: int = 1
     lines: int
     columns: int
@@ -111,7 +112,7 @@ class Cursor:
             sys.stdout.write(f"\x1b[{screen_row};{self.j}H")
 
     def _clamp_col(self, buf: Buffer):
-        self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+        self.j = min(self.desired_j, max(1, len(buf.lines[self.i - 1])))
 
     def _move_word_forward(self, buf: Buffer):
         r, c = self.i - 1, self.j - 1
@@ -195,7 +196,7 @@ class Cursor:
         path = result.stdout.strip()
         if result.returncode == 0 and path:
             buf.load(path)
-            self.i, self.j, self.top = 1, 1, 1
+            self.i, self.j, self.desired_j, self.top = 1, 1, 1, 1
             self.message = f'Opened "{path}"'
 
     def _run_command(self, buf: Buffer):
@@ -216,7 +217,7 @@ class Cursor:
             self._fzf_open(buf)
         elif cmd == "e" and arg:
             buf.load(arg)
-            self.i, self.j, self.top = 1, 1, 1
+            self.i, self.j, self.desired_j, self.top = 1, 1, 1, 1
             self.message = f'Opened "{arg}"'
         elif cmd:
             self.message = f"Unknown command: :{cmd}"
@@ -275,13 +276,17 @@ class Cursor:
                 line = buf.lines[self.i - 1]
                 if line:
                     buf.lines[self.i - 1] = line[: self.j - 1] + line[self.j :]
-                    self._clamp_col(buf)
+                    self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+                    self.desired_j = self.j
             elif k == "w":
                 self._move_word_forward(buf)
+                self.desired_j = self.j
             elif k == "b":
                 self._move_word_backward(buf)
+                self.desired_j = self.j
             elif k == "e":
                 self._move_word_end(buf)
+                self.desired_j = self.j
             elif k == "i":
                 self.mode = "insert"
                 sys.stdout.write("\x1b[6 q")
@@ -294,26 +299,30 @@ class Cursor:
                 buf.lines.insert(self.i, "")
                 self.i += 1
                 self.j = 1
+                self.desired_j = 1
                 self.mode = "insert"
                 sys.stdout.write("\x1b[6 q")
             elif k == "O":
                 buf.lines.insert(self.i - 1, "")
                 self.j = 1
+                self.desired_j = 1
                 self.mode = "insert"
                 sys.stdout.write("\x1b[6 q")
             elif k == "0":
                 self.j = 1
+                self.desired_j = 1
             elif k == "$":
                 self.j = max(1, len(buf.lines[self.i - 1]))
+                self.desired_j = self.j
             elif k == "esc":
                 self.mode = "normal"
                 sys.stdout.write("\x1b[2 q")
             elif k == "h":
-                self.j -= 1
-                self.j = max(self.j, 1)
+                self.j = max(self.j - 1, 1)
+                self.desired_j = self.j
             elif k == "l":
-                self.j += 1
-                self._clamp_col(buf)
+                self.j = min(self.j + 1, max(1, len(buf.lines[self.i - 1])))
+                self.desired_j = self.j
             elif k == "k":
                 self.i -= 1
                 self.i = max(self.i, 1)
@@ -330,10 +339,24 @@ class Cursor:
                 step = max(1, (self.lines - 1) // 2)
                 self.i = min(len(buf.lines), self.i + step)
                 self._clamp_col(buf)
+            elif k == "ctrl+e":
+                if self.top < len(buf.lines):
+                    self.top += 1
+                    if self.i < self.top:
+                        self.i = self.top
+                        self._clamp_col(buf)
+            elif k == "ctrl+y":
+                if self.top > 1:
+                    self.top -= 1
+                    view_height = max(1, self.lines - 1)
+                    if self.i >= self.top + view_height:
+                        self.i = self.top + view_height - 1
+                        self._clamp_col(buf)
         else:
             if k in ("esc", "ctrl+[", "ctrl+c"):
                 self.mode = "normal"
                 self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
+                self.desired_j = self.j
                 sys.stdout.write("\x1b[2 q")
                 return
             elif len(k) == 1 and k.isprintable():
