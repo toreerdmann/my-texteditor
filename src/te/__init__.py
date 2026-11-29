@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import logging
 import os
+import subprocess
 import sys
 from typing import Literal
 
@@ -27,6 +29,15 @@ class Buffer:
     filename: str
     lines: list[str]
 
+    def load(self, path: str) -> None:
+        self.filename = path
+        try:
+            with open(path, "r") as f:
+                logging.debug(f"opened file: {path}")
+                self.lines = f.read().splitlines() or [""]
+        except FileNotFoundError:
+            self.lines = [""]
+
     def save(self, path: str | None = None) -> str:
         target = path or self.filename
         with open(target, "w") as f:
@@ -34,12 +45,21 @@ class Buffer:
         self.filename = target
         return target
 
-    def draw(self):
-        for i, line in enumerate(self.lines, start=1):
-            sys.stdout.write(f"\x1b[{i};1H")
-            sys.stdout.write(line)
+    def draw(
+        self, top: int = 1, max_rows: int | None = None, max_cols: int | None = None
+    ):
+        visible = self.lines[
+            top - 1 : (top - 1 + max_rows) if max_rows is not None else None
+        ]
+        for row, line in enumerate(visible, start=1):
+            sys.stdout.write(f"\x1b[{row};1H")
+            sys.stdout.write(line[:max_cols] if max_cols is not None else line)
             sys.stdout.write("\x1b[K")
-        sys.stdout.write("\x1b[J")
+        if max_rows is not None:
+            for row in range(len(visible) + 1, max_rows + 1):
+                sys.stdout.write(f"\x1b[{row};1H\x1b[K")
+        else:
+            sys.stdout.write("\x1b[J")
 
     def insert(self, i: int, j: int, k: str):
         if k == "enter":
@@ -67,6 +87,7 @@ def _char_class(ch: str) -> int:
 class Cursor:
     i: int
     j: int
+    top: int = 1
     lines: int
     columns: int
     mode: Literal["normal", "insert", "command"] = "normal"
@@ -75,11 +96,19 @@ class Cursor:
     message: str = ""
     should_quit: bool = False
 
+    def scroll(self):
+        view_height = max(1, self.lines - 1)
+        if self.i < self.top:
+            self.top = self.i
+        elif self.i >= self.top + view_height:
+            self.top = self.i - view_height + 1
+
     def draw(self):
         if self.mode == "command":
             sys.stdout.write(f"\x1b[{self.lines};{len(self.command) + 2}H")
         else:
-            sys.stdout.write(f"\x1b[{self.i};{self.j}H")
+            screen_row = self.i - self.top + 1
+            sys.stdout.write(f"\x1b[{screen_row};{self.j}H")
 
     def _clamp_col(self, buf: Buffer):
         self.j = min(self.j, max(1, len(buf.lines[self.i - 1])))
@@ -149,6 +178,26 @@ class Cursor:
             c += 1
         self.i, self.j = r + 1, c + 1
 
+    def _fzf_open(self, buf: Buffer):
+        keys.disable_raw_mode()
+        sys.stdout.write("\x1b[?1049l")
+        sys.stdout.flush()
+        try:
+            result = subprocess.run(["fzf"], stdout=subprocess.PIPE, text=True)
+        except FileNotFoundError:
+            self.message = "fzf not installed"
+            return
+        finally:
+            keys.enable_raw_mode()
+            sys.stdout.write("\x1b[?1049h\x1b[2J\x1b[H")
+            sys.stdout.flush()
+
+        path = result.stdout.strip()
+        if result.returncode == 0 and path:
+            buf.load(path)
+            self.i, self.j, self.top = 1, 1, 1
+            self.message = f'Opened "{path}"'
+
     def _run_command(self, buf: Buffer):
         parts = self.command.strip().split(maxsplit=1)
         cmd = parts[0] if parts else ""
@@ -163,6 +212,12 @@ class Cursor:
             target = buf.save(arg)
             self.message = f'"{target}" {len(buf.lines)}L written'
             self.should_quit = True
+        elif cmd in ("f", "fzf"):
+            self._fzf_open(buf)
+        elif cmd == "e" and arg:
+            buf.load(arg)
+            self.i, self.j, self.top = 1, 1, 1
+            self.message = f'Opened "{arg}"'
         elif cmd:
             self.message = f"Unknown command: :{cmd}"
 
@@ -209,6 +264,8 @@ class Cursor:
             if k == ":":
                 self.mode = "command"
                 self.command = ""
+            elif k == "ctrl+p":
+                self._fzf_open(buf)
             elif k in ("c", "d", "g"):
                 self.pending = k
             elif k == "G":
@@ -265,6 +322,14 @@ class Cursor:
                 self.i += 1
                 self.i = min(self.i, len(buf.lines))
                 self._clamp_col(buf)
+            elif k == "ctrl+u":
+                step = max(1, (self.lines - 1) // 2)
+                self.i = max(1, self.i - step)
+                self._clamp_col(buf)
+            elif k == "ctrl+d":
+                step = max(1, (self.lines - 1) // 2)
+                self.i = min(len(buf.lines), self.i + step)
+                self._clamp_col(buf)
         else:
             if k in ("esc", "ctrl+[", "ctrl+c"):
                 self.mode = "normal"
@@ -295,7 +360,9 @@ class Cursor:
 def main() -> None:
     arg = argparse.ArgumentParser()
     arg.add_argument("file", type=str, help="File to open")
-    arg.add_argument("--debug", action="store_true", help="Write debug logs to debug.log")
+    arg.add_argument(
+        "--debug", action="store_true", help="Write debug logs to debug.log"
+    )
     args = arg.parse_args()
 
     if args.debug:
@@ -310,7 +377,7 @@ def main() -> None:
         termsize = os.get_terminal_size()
 
         buf = Buffer()
-        buf.filename = args.file
+        buf.load(args.file)
         cur = Cursor()
         stat = StatusLine()
         stat.n_lines = termsize.lines
@@ -319,17 +386,13 @@ def main() -> None:
         cur.lines = termsize.lines
         cur.columns = termsize.columns
 
-        try:
-            with open(args.file, "r") as f:
-                logging.debug(f"opened file: {args.file}")
-                buf.lines = f.read().splitlines() or [""]
-        except FileNotFoundError:
-            buf.lines = [""]
-
-        buf.draw()
+        view_height = max(1, termsize.lines - 1)
+        cur.scroll()
+        buf.draw(top=cur.top, max_rows=view_height, max_cols=termsize.columns)
         stat.draw(cur)
         cur.draw()
         sys.stdout.flush()
+        prev_lines = buf.lines.copy()
         with keys.raw_mode():
             while (key := keys.read_key()) is not None:
                 if key == "q" and cur.mode == "normal":
@@ -340,15 +403,21 @@ def main() -> None:
                 if cur.should_quit:
                     break
 
-                buf.draw()
+                cur.scroll()
+                buf.draw(top=cur.top, max_rows=view_height, max_cols=termsize.columns)
                 stat.draw(cur)
                 cur.draw()
                 sys.stdout.flush()
 
                 # log
-                logging.debug(f"i: {cur.i}, j: {cur.j}")
-                for l in buf.lines:
-                    logging.debug(l)
+                if args.debug:
+                    logging.debug(f"i: {cur.i}, j: {cur.j}")
+                    difflines = difflib.unified_diff(
+                        prev_lines, buf.lines, lineterm="", n=0
+                    )
+                    for line in difflines:
+                        logging.debug(line)
+                    prev_lines = buf.lines.copy()
 
     finally:
         sys.stdout.write("\x1b[0 q\x1b[?1049l")
