@@ -8,8 +8,6 @@ from typing import Literal
 
 from te import keys
 
-logging.basicConfig(filename="debug.log", level=logging.DEBUG)
-
 
 class StatusLine:
     n_lines: int
@@ -240,7 +238,13 @@ class Cursor:
 def main() -> None:
     arg = argparse.ArgumentParser()
     arg.add_argument("file", type=str, help="File to open")
+    arg.add_argument("--debug", action="store_true", help="Write debug logs to debug.log")
     args = arg.parse_args()
+
+    if args.debug:
+        logging.basicConfig(filename="debug.log", level=logging.DEBUG)
+    else:
+        logging.disable(logging.CRITICAL)
 
     try:
         sys.stdout.write("\x1b[?1049h")  # enable alternate
